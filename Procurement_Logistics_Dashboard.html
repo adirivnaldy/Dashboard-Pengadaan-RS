@@ -155,7 +155,7 @@
 <button class="btn primary" onclick="connectGoogle()">Hubungkan Akun Google</button>
 <button class="btn success" onclick="pushToSheets()">Kirim data saya ke Sheets</button>
 <button class="btn" onclick="pullFromSheets()">Tarik data terbaru dari Sheets</button>
-</div><p class="pad" style="font-size:12px;color:#718096;margin:0">Auto-save menyimpan perubahan langsung di perangkat. Gunakan tombol <b>Simpan Tender ke Sheets</b> pada halaman detail tender untuk menyimpan tender ke cloud. Dashboard memeriksa perubahan cloud otomatis setiap 45 detik saat tab aktif. Dokumen baru diunggah ke Google Drive dan tautannya dicatat di Sheets. Setelah perubahan izin, hubungkan ulang akun Google.</p></div>
+</div><p class="pad" style="font-size:12px;color:#718096;margin:0">Auto-save menyimpan perubahan langsung di perangkat. Gunakan tombol <b>Simpan Tender ke Sheets</b> pada halaman detail tender untuk menyimpan tender ke cloud. Dashboard memeriksa perubahan cloud otomatis setiap 45 detik saat tab aktif. Dokumen baru diunggah ke Google Drive dan metadata/tautannya dicatat di Sheets. Agar seluruh tim dapat membuka dokumen, bagikan file/folder Drive kepada anggota tim atau gunakan Shared Drive. Setelah perubahan izin, hubungkan ulang akun Google.</p></div>
 </section>
 </main>
 </div>
@@ -1100,11 +1100,25 @@ function save(){
 }
 tenderToRow=function(t){
  const r=legacyTenderToRow(t);
+ const docMeta={};
+ Object.entries(t.docs||{}).forEach(([name,d])=>{
+  docMeta[name]={link:d.link||'',files:(d.files||[]).map(x=>({name:x.name,size:x.size,type:x.type||'',driveId:x.driveId||'',link:x.link||'',date:x.date||''}))};
+ });
+ r[19]=JSON.stringify(docMeta);
  r.push(t.id||stableKey('t',(t.no||'')+'|'+(t.name||'')),t.updatedAt||new Date().toISOString());
  return r;
 };
 rowToTender=function(r){
  const t=legacyRowToTender(r);
+ try{
+  const meta=JSON.parse(r[19]||'{}');
+  Object.keys(meta).forEach(name=>{
+   const d=meta[name];
+   if(d&&typeof d==='object'&&!Array.isArray(d)){
+    t.docs[name]={link:d.link||'',files:(d.files||[]).map(x=>Object.assign({},x,{data:''}))};
+   }
+  });
+ }catch(e){}
  t.id=r[23]||stableKey('t',(t.no||'')+'|'+(t.name||''));
  t.updatedAt=r[24]||'1970-01-01T00:00:00.000Z';
  return t;
