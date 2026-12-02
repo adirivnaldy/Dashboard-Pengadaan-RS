@@ -1095,28 +1095,28 @@ function save(){
  localStorage.setItem('proc_wlog',JSON.stringify(wlog));
  localStorage.setItem('proc_tasks',JSON.stringify(tasks));
 }
-function tenderToRow(t){
+tenderToRow=function(t){
  const r=legacyTenderToRow(t);
  r.push(t.id||stableKey('t',(t.no||'')+'|'+(t.name||'')),t.updatedAt||new Date().toISOString());
  return r;
-}
-function rowToTender(r){
+};
+rowToTender=function(r){
  const t=legacyRowToTender(r);
  t.id=r[23]||stableKey('t',(t.no||'')+'|'+(t.name||''));
  t.updatedAt=r[24]||'1970-01-01T00:00:00.000Z';
  return t;
-}
-function vendorToRow(v){
+};
+vendorToRow=function(v){
  const r=legacyVendorToRow(v);
  r.push(v.id||stableKey('v',String(v.company||'').trim().toLowerCase()),v.updatedAt||new Date().toISOString());
  return r;
-}
-function rowToVendor(r){
+};
+rowToVendor=function(r){
  const v=legacyRowToVendor(r);
  v.id=r[9]||stableKey('v',String(v.company||'').trim().toLowerCase());
  v.updatedAt=r[10]||'1970-01-01T00:00:00.000Z';
  return v;
-}
+};
 async function ensureSyncHeaders(){
  await ensureAppSheets();
  await gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/App_Vendors!J1:K1?valueInputOption=RAW',{
@@ -1214,13 +1214,13 @@ function startAutoPolling(){
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&gAccessToken)pullFromSheets(true)});
 startAutoPolling();
 const legacyRenderDetail=renderDetail;
-function renderDetail(){
+renderDetail=function(){
  legacyRenderDetail();
  const bar=document.createElement('div');
  bar.style.cssText='display:flex;justify-content:flex-end;gap:8px;padding:14px 0;border-top:1px solid var(--line);margin-top:14px';
  bar.innerHTML='<button class="btn success" onclick="saveTenderToSheets()">Simpan Tender ke Google Sheets</button>';
  tdBody.appendChild(bar);
-}
+};
 async function uploadTenderFileToDrive(file){
  if(!gAccessToken)throw new Error('Hubungkan Google terlebih dahulu untuk mengunggah ke Drive.');
  const meta={name:file.name,mimeType:file.type||'application/octet-stream'};
