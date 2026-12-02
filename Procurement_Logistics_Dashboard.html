@@ -141,10 +141,10 @@
 <div class="panel"><div class="panel-head"><h3>Status Akun Google</h3></div><div class="pad" id="syncStatus"></div></div>
 <div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Panduan Sekali Setup (oleh admin/IT)</h3></div><div class="pad" style="font-size:13px;line-height:1.8">
 <ol style="margin:0;padding-left:20px">
-<li>Buka <b>Google Cloud Console</b> &rarr; buat project baru &rarr; aktifkan <b>Google Sheets API</b>.</li>
+<li>Buka <b>Google Cloud Console</b> &rarr; buat project baru &rarr; aktifkan <b>Google Sheets API</b> dan <b>Google Drive API</b>.</li>
 <li>Buat <b>OAuth Client ID</b> tipe "Web application". Di "Authorized JavaScript origins", isi alamat tempat file dashboard ini di-hosting (harus https://, bukan file lokal &mdash; bisa pakai GitHub Pages, Netlify, atau link publish Claude).</li>
 <li>Salin Client ID yang dihasilkan, lalu tempel di kode dashboard pada baris <code>GOOGLE_CLIENT_ID</code> (cari di bagian atas script), lalu simpan ulang filenya.</li>
-<li>Untuk fitur kirim email: aktifkan juga <b>Gmail API</b> di project yang sama, dan tambahkan izin <code>gmail.send</code> pada menu Google Auth platform &rarr; Data Access.</li>
+<li>Untuk fitur kirim email: aktifkan juga <b>Gmail API</b>. Izin OAuth yang digunakan dashboard mencakup <code>gmail.send</code>, <code>spreadsheets</code>, dan <code>drive.file</code> untuk mengirim email, mengelola Sheets, serta membuat/mengakses file yang dibuat dashboard di Drive.</li>
 <li>Pastikan spreadsheet Pakta Integritas dibagikan (Share) dengan akun Google setiap anggota tim sebagai Editor.</li>
 <li>Setiap anggota tim membuka dashboard ini dari alamat hosting yang sama, lalu klik "Hubungkan Akun Google" di bawah dan login dengan akun masing-masing.</li>
 </ol>
@@ -155,7 +155,7 @@
 <button class="btn primary" onclick="connectGoogle()">Hubungkan Akun Google</button>
 <button class="btn success" onclick="pushToSheets()">Kirim data saya ke Sheets</button>
 <button class="btn" onclick="pullFromSheets()">Tarik data terbaru dari Sheets</button>
-</div><p class="pad" style="font-size:12px;color:#718096;margin:0">File dokumen (PDF/gambar) yang diunggah TIDAK ikut disinkronkan (hanya link-nya bila diisi), karena ukurannya tidak cocok untuk Google Sheets.</p></div>
+</div><p class="pad" style="font-size:12px;color:#718096;margin:0">Auto-save menyimpan perubahan langsung di perangkat. Gunakan tombol <b>Simpan Tender ke Sheets</b> pada halaman detail tender untuk menyimpan tender ke cloud. Dashboard memeriksa perubahan cloud otomatis setiap 45 detik saat tab aktif. Dokumen baru diunggah ke Google Drive dan tautannya dicatat di Sheets. Setelah perubahan izin, hubungkan ulang akun Google.</p></div>
 </section>
 </main>
 </div>
@@ -337,7 +337,7 @@ function exportReportCSV(){
 /* ===== Google Sheets multi-user sync ===== */
 const GOOGLE_CLIENT_ID='PASTE_CLIENT_ID_ANDA.apps.googleusercontent.com';
 const SPREADSHEET_ID='16J-rJbiOPU1fXxBGynFZriNpS0jGH96FIN4oDTqQgxQ';
-const SHEETS_SCOPE='https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/userinfo.email';
+const SHEETS_SCOPE='https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.file';
 var gAccessToken=sessionStorage.getItem('g_token')||null;
 var gUserEmail=sessionStorage.getItem('g_email')||'';
 var gTokenClient=null;
@@ -1070,6 +1070,188 @@ function tInv(t){if(!vendors.length)return '<div class="empty">Belum ada vendor.
   +'<div style="margin-top:10px"><button class="btn primary" onclick="jadwalkanPengingat()">Jadwalkan pengingat</button></div>'
   +'<p style="font-size:12px;color:#718096;margin:8px 0 0">Pesan dijadwalkan di server Fonnte, jadi tetap terkirim walau dashboard ditutup. Waktu pengingat dihitung dari jadwal masing-masing vendor. Bila jadwal berubah, hapus pesan terjadwal lama di dashboard Fonnte agar tidak ganda.</p></div>'}
  return top+head+rows+tolakHtml+jp+rem+'<div class="pad"><small style="color:#718096">Surat otomatis terisi nomor surat, tanggal, acara, dan nama vendor. Email tahap 2 ikut membawa undangan kalender (.ics) berisi jadwal dan tempat, sehingga muncul di kalender vendor dengan pengingat.</small></div>'}
+
+
+/* ===== Peningkatan sinkronisasi aman: lokal + upsert Sheets + polling + Drive ===== */
+const SYNC_POLL_MS=45000;
+const dirtyTenderIds=new Set();
+let syncPollHandle=null, syncBusy=false;
+function stableKey(prefix,value){return prefix+'_'+btoa(unescape(encodeURIComponent(String(value||'')))).replace(/[^a-zA-Z0-9]/g,'').slice(0,28)}
+const legacyTenderToRow=tenderToRow, legacyRowToTender=rowToTender, legacyVendorToRow=vendorToRow, legacyRowToVendor=rowToVendor;
+function ensureLocalRecordIds(){
+ (vendors||[]).forEach(v=>{if(!v.id)v.id=stableKey('v',String(v.company||'').trim().toLowerCase())});
+ (tenders||[]).forEach(t=>{if(!t.id)t.id=uid();if(!t.updatedAt)t.updatedAt=new Date().toISOString()});
+}
+ensureLocalRecordIds();
+function save(){
+ ensureLocalRecordIds();
+ if(tenders&&tenders[curT]&&tenders[curT].id){
+  tenders[curT].updatedAt=new Date().toISOString();
+  dirtyTenderIds.add(tenders[curT].id);
+ }
+ localStorage.setItem('proc_vendors',JSON.stringify(vendors));
+ localStorage.setItem('proc_tenders',JSON.stringify(tenders));
+ localStorage.setItem('proc_tpl',tpl);
+ localStorage.setItem('proc_wlog',JSON.stringify(wlog));
+ localStorage.setItem('proc_tasks',JSON.stringify(tasks));
+}
+function tenderToRow(t){
+ const r=legacyTenderToRow(t);
+ r.push(t.id||stableKey('t',(t.no||'')+'|'+(t.name||'')),t.updatedAt||new Date().toISOString());
+ return r;
+}
+function rowToTender(r){
+ const t=legacyRowToTender(r);
+ t.id=r[23]||stableKey('t',(t.no||'')+'|'+(t.name||''));
+ t.updatedAt=r[24]||'1970-01-01T00:00:00.000Z';
+ return t;
+}
+function vendorToRow(v){
+ const r=legacyVendorToRow(v);
+ r.push(v.id||stableKey('v',String(v.company||'').trim().toLowerCase()),v.updatedAt||new Date().toISOString());
+ return r;
+}
+function rowToVendor(r){
+ const v=legacyRowToVendor(r);
+ v.id=r[9]||stableKey('v',String(v.company||'').trim().toLowerCase());
+ v.updatedAt=r[10]||'1970-01-01T00:00:00.000Z';
+ return v;
+}
+async function ensureSyncHeaders(){
+ await ensureAppSheets();
+ await gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/App_Vendors!J1:K1?valueInputOption=RAW',{
+  method:'PUT',body:JSON.stringify({values:[['record_id','updated_at']]})});
+ await gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/App_Tenders!X1:Y1?valueInputOption=RAW',{
+  method:'PUT',body:JSON.stringify({values:[['record_id','updated_at']]})});
+}
+function rowNaturalKey(sheet,row){
+ return sheet==='App_Vendors'?String(row[0]||'').trim().toLowerCase():
+  String(row[0]||'').trim().toLowerCase()+'|'+String(row[1]||'').trim().toLowerCase();
+}
+async function upsertSheetRows(sheet,rows,keyCol){
+ const existing=await gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/'+sheet+'!A2:Y2000');
+ const old=existing.values||[], byId=new Map(),byNatural=new Map();
+ old.forEach((r,i)=>{
+  if(r[keyCol])byId.set(String(r[keyCol]),i+2);
+  const nk=rowNaturalKey(sheet,r);if(nk!=='|')byNatural.set(nk,i+2);
+ });
+ for(const row of rows){
+  const id=String(row[keyCol]||'');
+  const natural=rowNaturalKey(sheet,row);
+  const target=byId.get(id)||byNatural.get(natural);
+  const endCol=sheet==='App_Vendors'?'K':'Y';
+  const values=sheet==='App_Vendors'?row.slice(0,11):row.slice(0,25);
+  if(target){
+   await gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/'+sheet+'!A'+target+':'+endCol+target+'?valueInputOption=RAW',{
+    method:'PUT',body:JSON.stringify({values:[values]})});
+  }else{
+   await gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/'+sheet+'!A:'+endCol+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',{
+    method:'POST',body:JSON.stringify({values:[values]})});
+  }
+ }
+}
+async function pushToSheets(){
+ if(!gAccessToken){showAlert('Hubungkan akun Google dulu.');return}
+ try{
+  ensureLocalRecordIds();await ensureSyncHeaders();
+  await upsertSheetRows('App_Vendors',vendors.map(vendorToRow),9);
+  await upsertSheetRows('App_Tenders',tenders.map(tenderToRow),23);
+  dirtyTenderIds.clear();
+  localStorage.setItem('lastSyncPush',new Date().toLocaleString('id-ID'));
+  showAlert('Sinkronisasi selesai. Data lama tidak dihapus; baris diperbarui atau ditambahkan.');renderSync();
+ }catch(err){showAlert('Gagal menyimpan ke Sheets: '+err.message)}
+}
+async function saveTenderToSheets(){
+ const t=tenders[curT];if(!t)return;
+ if(!gAccessToken){showAlert('Hubungkan akun Google terlebih dahulu.');return}
+ try{
+  ensureLocalRecordIds();await ensureSyncHeaders();
+  await upsertSheetRows('App_Tenders',[tenderToRow(t)],23);
+  dirtyTenderIds.delete(t.id);
+  localStorage.setItem('lastSyncPush',new Date().toLocaleString('id-ID'));
+  showAlert('Tender "'+t.name+'" berhasil disimpan ke Google Sheets.');renderSync();
+ }catch(err){showAlert('Gagal menyimpan tender: '+err.message)}
+}
+async function pullFromSheets(silent){
+ if(!gAccessToken)return;
+ if(syncBusy)return;
+ if(dirtyTenderIds.size&&!silent){showAlert('Masih ada perubahan lokal yang belum disimpan ke cloud. Simpan tender terlebih dahulu.');return}
+ syncBusy=true;
+ try{
+  await ensureSyncHeaders();
+  const [vRes,tRes]=await Promise.all([
+   gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/App_Vendors!A2:K2000'),
+   gFetch('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/App_Tenders!A2:Y2000')
+  ]);
+  const remoteV=(vRes.values||[]).filter(r=>r[0]).map(rowToVendor);
+  const remoteT=(tRes.values||[]).filter(r=>r[1]).map(rowToTender);
+  const vMap=new Map((vendors||[]).map(v=>[v.id||stableKey('v',v.company),v]));
+  remoteV.forEach(v=>{if(!vMap.has(v.id))vMap.set(v.id,v)});
+  vendors=Array.from(vMap.values());
+  const tMap=new Map((tenders||[]).map(t=>[t.id,t]));
+  remoteT.forEach(rt=>{
+   const local=tMap.get(rt.id);
+   if(!local){tMap.set(rt.id,rt);return}
+   if(!dirtyTenderIds.has(rt.id)&&Date.parse(rt.updatedAt||0)>Date.parse(local.updatedAt||0))tMap.set(rt.id,rt);
+  });
+  tenders=Array.from(tMap.values());
+  localStorage.setItem('proc_vendors',JSON.stringify(vendors));
+  localStorage.setItem('proc_tenders',JSON.stringify(tenders));
+  renderVendors();renderTenders();
+  if(document.getElementById('tdetail')?.classList.contains('active'))renderDetail();
+  localStorage.setItem('lastSyncPull',new Date().toLocaleString('id-ID'));
+  if(!silent)showAlert('Data cloud diperiksa dan digabungkan tanpa menghapus data lokal.');
+  renderSync();
+ }catch(err){if(!silent)showAlert('Gagal menarik data: '+err.message)}
+ finally{syncBusy=false}
+}
+function startAutoPolling(){
+ if(syncPollHandle)return;
+ syncPollHandle=setInterval(function(){
+  if(gAccessToken&&!document.hidden)pullFromSheets(true);
+ },SYNC_POLL_MS);
+}
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&gAccessToken)pullFromSheets(true)});
+startAutoPolling();
+const legacyRenderDetail=renderDetail;
+function renderDetail(){
+ legacyRenderDetail();
+ const bar=document.createElement('div');
+ bar.style.cssText='display:flex;justify-content:flex-end;gap:8px;padding:14px 0;border-top:1px solid var(--line);margin-top:14px';
+ bar.innerHTML='<button class="btn success" onclick="saveTenderToSheets()">Simpan Tender ke Google Sheets</button>';
+ tdBody.appendChild(bar);
+}
+async function uploadTenderFileToDrive(file){
+ if(!gAccessToken)throw new Error('Hubungkan Google terlebih dahulu untuk mengunggah ke Drive.');
+ const meta={name:file.name,mimeType:file.type||'application/octet-stream'};
+ const boundary='-------procurement'+Math.random().toString(36).slice(2);
+ const body=new Blob([
+  '--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
+  JSON.stringify(meta)+'\r\n--'+boundary+'\r\nContent-Type: '+(file.type||'application/octet-stream')+'\r\n\r\n',
+  file,'\r\n--'+boundary+'--'
+ ]);
+ const res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',{
+  method:'POST',headers:{Authorization:'Bearer '+gAccessToken,'Content-Type':'multipart/related; boundary='+boundary},body});
+ const data=await res.json();
+ if(!res.ok)throw new Error(data.error?.message||'Upload Google Drive gagal.');
+ return data;
+}
+async function addDoc(name,inputEl){
+ const file=inputEl.files[0];if(!file)return;
+ if(file.size>4*1024*1024){showAlert('Ukuran file maksimal 4MB.');inputEl.value='';return}
+ if(!gAccessToken){showAlert('Hubungkan Google untuk mengunggah dokumen ke Drive.');return}
+ inputEl.disabled=true;
+ try{
+  const drive=await uploadTenderFileToDrive(file);
+  const t=tenders[curT];t.docs[name]=t.docs[name]||{files:[],link:''};
+  const link=drive.webViewLink||('https://drive.google.com/file/d/'+drive.id+'/view');
+  t.docs[name].files.push({name:file.name,size:file.size,type:file.type,driveId:drive.id,link,data:'',date:new Date().toLocaleString('id-ID')});
+  t.docs[name].link=link;
+  save();await saveTenderToSheets();
+  renderDetail();showAlert('Dokumen berhasil diunggah ke Google Drive.');
+ }catch(err){showAlert('Dokumen belum terunggah: '+err.message)}
+ finally{inputEl.disabled=false;inputEl.value=''}
+}
 
 renderTenders();renderVendors();renderWA();
 </script>
