@@ -1074,7 +1074,7 @@ function tInv(t){if(!vendors.length)return '<div class="empty">Belum ada vendor.
 
 /* ===== Peningkatan sinkronisasi aman: lokal + upsert Sheets + polling + Drive ===== */
 const SYNC_POLL_MS=45000;
-const dirtyTenderIds=new Set();
+const dirtyTenderIds=new Set(), dirtyVendorIds=new Set();
 let syncPollHandle=null, syncBusy=false;
 function stableKey(prefix,value){return prefix+'_'+btoa(unescape(encodeURIComponent(String(value||'')))).replace(/[^a-zA-Z0-9]/g,'').slice(0,28)}
 const legacyTenderToRow=tenderToRow, legacyRowToTender=rowToTender, legacyVendorToRow=vendorToRow, legacyRowToVendor=rowToVendor;
@@ -1085,6 +1085,9 @@ function ensureLocalRecordIds(){
 ensureLocalRecordIds();
 function save(){
  ensureLocalRecordIds();
+ let previousV=[];try{previousV=JSON.parse(localStorage.getItem('proc_vendors')||'[]')}catch(e){}
+ const previousById=new Map(previousV.map(v=>[v.id||stableKey('v',String(v.company||'').trim().toLowerCase()),v]));
+ (vendors||[]).forEach(v=>{const id=v.id||stableKey('v',String(v.company||'').trim().toLowerCase());const old=previousById.get(id);if(!old||JSON.stringify(Object.assign({},old,{updatedAt:''}))!==JSON.stringify(Object.assign({},v,{updatedAt:''}))){v.updatedAt=new Date().toISOString();dirtyVendorIds.add(id)}});
  if(tenders&&tenders[curT]&&tenders[curT].id){
   tenders[curT].updatedAt=new Date().toISOString();
   dirtyTenderIds.add(tenders[curT].id);
@@ -1156,7 +1159,7 @@ async function pushToSheets(){
   ensureLocalRecordIds();await ensureSyncHeaders();
   await upsertSheetRows('App_Vendors',vendors.map(vendorToRow),9);
   await upsertSheetRows('App_Tenders',tenders.map(tenderToRow),23);
-  dirtyTenderIds.clear();
+  dirtyTenderIds.clear();dirtyVendorIds.clear();
   localStorage.setItem('lastSyncPush',new Date().toLocaleString('id-ID'));
   showAlert('Sinkronisasi selesai. Data lama tidak dihapus; baris diperbarui atau ditambahkan.');renderSync();
  }catch(err){showAlert('Gagal menyimpan ke Sheets: '+err.message)}
@@ -1186,7 +1189,7 @@ async function pullFromSheets(silent){
   const remoteV=(vRes.values||[]).filter(r=>r[0]).map(rowToVendor);
   const remoteT=(tRes.values||[]).filter(r=>r[1]).map(rowToTender);
   const vMap=new Map((vendors||[]).map(v=>[v.id||stableKey('v',v.company),v]));
-  remoteV.forEach(v=>{if(!vMap.has(v.id))vMap.set(v.id,v)});
+  remoteV.forEach(v=>{const lv=vMap.get(v.id);if(!lv){vMap.set(v.id,v);return}if(!dirtyVendorIds.has(v.id)&&Date.parse(v.updatedAt||0)>Date.parse(lv.updatedAt||0))vMap.set(v.id,v)});
   vendors=Array.from(vMap.values());
   const tMap=new Map((tenders||[]).map(t=>[t.id,t]));
   remoteT.forEach(rt=>{
@@ -1242,15 +1245,22 @@ async function addDoc(name,inputEl){
  if(!gAccessToken){showAlert('Hubungkan Google untuk mengunggah dokumen ke Drive.');return}
  inputEl.disabled=true;
  try{
+  const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=e=>resolve(e.target.result);reader.onerror=()=>reject(new Error('Gagal membaca file lokal'));reader.readAsDataURL(file)});
   const drive=await uploadTenderFileToDrive(file);
   const t=tenders[curT];t.docs[name]=t.docs[name]||{files:[],link:''};
   const link=drive.webViewLink||('https://drive.google.com/file/d/'+drive.id+'/view');
-  t.docs[name].files.push({name:file.name,size:file.size,type:file.type,driveId:drive.id,link,data:'',date:new Date().toLocaleString('id-ID')});
+  t.docs[name].files.push({name:file.name,size:file.size,type:file.type,driveId:drive.id,link,data,date:new Date().toLocaleString('id-ID')});
   t.docs[name].link=link;
   save();await saveTenderToSheets();
   renderDetail();showAlert('Dokumen berhasil diunggah ke Google Drive.');
  }catch(err){showAlert('Dokumen belum terunggah: '+err.message)}
  finally{inputEl.disabled=false;inputEl.value=''}
+}
+function downloadDoc(name,idx){
+ const f=tenders[curT]?.docs?.[name]?.files?.[idx];if(!f)return;
+ if(f.data){const a=document.createElement('a');a.href=f.data;a.download=f.name;document.body.appendChild(a);a.click();a.remove();return}
+ if(f.link){window.open(f.link,'_blank');return}
+ showAlert('File tidak tersedia di perangkat ini. Buka tautan Drive jika tersedia.');
 }
 
 renderTenders();renderVendors();renderWA();
